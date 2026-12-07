@@ -1,356 +1,383 @@
-// DERBY SENJA — canvas 2D renderer (no assets, no network).
-// Everything the judge sees comes from here: the pitch, the kits, the ball
-// that reads at speed, the scoreboard, and the moments (goal, tiki-taka,
-// rising shot, full time). Animation phase is match.tick only.
-import { W, H, PITCH, GOAL, SQUADS } from './logic.js';
+// DERBY SENJA — canvas renderer (2D only, no assets, no network).
+// Every animation phase comes from match.tick, so a frozen tick is a frozen
+// frame: the four screenshot presets render identically on every run.
 
-const GRASS_A = '#2f9e44';
-const GRASS_B = '#2b8f3e';
-const BOARD = '#10182a';
-const GOLD = '#ffd23f';
-const STAND_BG = '#1a2340';
+import { PITCH, GOAL, TEAMS } from './logic.js';
 
-function txt(ctx, s, x, y, font, fill, align = 'center', stroke = 'rgba(0,0,0,0.85)', lw = 4) {
+const W = 1280;
+const H = 720;
+
+function fmtClock(sec) {
+  const s = Math.max(0, Math.ceil(sec));
+  const mm = String(Math.floor(s / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+function text(ctx, str, x, y, font, color, align = 'center') {
   ctx.font = font;
   ctx.textAlign = align;
   ctx.textBaseline = 'middle';
-  ctx.lineJoin = 'round';
-  ctx.strokeStyle = stroke;
-  ctx.lineWidth = lw;
-  ctx.strokeText(s, x, y);
-  ctx.fillStyle = fill;
-  ctx.fillText(s, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
 }
 
-function halo(ctx, x, y, w, h) {
-  ctx.fillStyle = 'rgba(6,10,24,0.72)';
-  ctx.beginPath();
-  ctx.roundRect(x - w / 2, y - h / 2, w, h, 8);
-  ctx.fill();
+function haloText(ctx, str, x, y, font, color, align = 'center') {
+  ctx.font = font;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = 'rgba(8,12,24,0.85)';
+  ctx.strokeText(str, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+}
+
+export function draw(ctx, m) {
+  ctx.save();
+  if (m.shake > 0.5) {
+    const a = m.tick * 0.9;
+    ctx.translate(Math.sin(a * 1.7) * m.shake * 0.4, Math.cos(a * 1.3) * m.shake * 0.4);
+  }
+  drawStands(ctx, m);
+  drawPitch(ctx, m);
+  drawGoals(ctx, m);
+  drawPassArrow(ctx, m);
+  drawPlayers(ctx, m);
+  drawBall(ctx, m);
+  drawConfetti(ctx, m);
+  drawScoreboard(ctx, m);
+  drawBanner(ctx, m);
+  if (m.phase === 'title') drawTitle(ctx, m);
+  if (m.phase === 'fulltime') drawFullTime(ctx, m);
+  if (m.showHelp) drawHelp(ctx, m);
+  ctx.restore();
 }
 
 function drawStands(ctx, m) {
-  ctx.fillStyle = STAND_BG;
+  // Surround: dark green apron around the pitch.
+  ctx.fillStyle = '#1d5c2e';
+  ctx.fillRect(0, 56, W, H - 56);
+  // Stands: strips top and bottom, packed with dots of crowd.
+  ctx.fillStyle = '#232a3d';
   ctx.fillRect(0, 60, W, 24);
   ctx.fillRect(0, 668, W, 32);
-  const t = m.tick;
-  for (const d of m.crowd) {
-    const jump = Math.sin(t * 0.22 + d.ph) * m.crowdEnergy * 7;
-    ctx.fillStyle = d.c;
+  for (const c of m.crowd) {
+    const jump = -Math.abs(Math.sin(m.tick * 0.22 + c.ph)) * 9 * m.crowdEnergy;
+    ctx.fillStyle = c.c;
     ctx.beginPath();
-    ctx.arc(d.x, d.y - Math.max(0, jump), d.r, 0, 6.2832);
+    ctx.arc(c.x, c.y + jump, 3, 0, Math.PI * 2);
     ctx.fill();
   }
-  // Stand banners, drawn AFTER the crowd dots, with a dark halo behind them.
-  halo(ctx, 250, 72, 250, 18);
-  txt(ctx, '★ GARUDA SENJA ★', 250, 72, '700 13px Arial, sans-serif', GOLD);
-  halo(ctx, 1030, 72, 250, 18);
-  txt(ctx, '★ KOMODO BIRU ★', 1030, 72, '700 13px Arial, sans-serif', '#7db4ff');
-  halo(ctx, 640, 684, 300, 18);
-  txt(ctx, 'SENJA CUP — FINAL 2 MENIT', 640, 684, '700 13px Arial, sans-serif', '#f8f9fa');
+  // Tribune texts, drawn AFTER the crowd so they stay readable, with a dark
+  // halo behind them (post-open polish: crowd dots used to eat the letters).
+  ctx.fillStyle = 'rgba(8,12,24,0.55)';
+  ctx.fillRect(24, 62, 330, 20);
+  ctx.fillRect(W - 354, 62, 330, 20);
+  text(ctx, '★ GARUDA SENJA ★', 189, 72, 'bold 15px sans-serif', '#ffd23f');
+  text(ctx, 'SENJA CUP — FINAL 2 MENIT', W - 189, 72, 'bold 15px sans-serif', '#ffffff');
 }
 
 function drawPitch(ctx) {
-  const { x0, y0, x1, y1 } = PITCH;
-  const stripes = 8;
-  const sw = (x1 - x0) / stripes;
-  for (let i = 0; i < stripes; i++) {
-    ctx.fillStyle = i % 2 === 0 ? GRASS_A : GRASS_B;
-    ctx.fillRect(x0 + i * sw, y0, sw, y1 - y0);
+  // Mowing stripes.
+  for (let i = 0; i < 12; i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#2f9e44' : '#2b8f3e';
+    ctx.fillRect(PITCH.x0 + i * 95, PITCH.y0, 95, PITCH.y1 - PITCH.y0);
   }
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 3;
-  ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-  const cx = (x0 + x1) / 2;
-  const cy = (y0 + y1) / 2;
-  // Halfway line + centre circle + spot.
-  ctx.beginPath(); ctx.moveTo(cx, y0); ctx.lineTo(cx, y1); ctx.stroke();
-  ctx.beginPath(); ctx.arc(cx, cy, 80, 0, 6.2832); ctx.stroke();
+  // Boundary.
+  ctx.strokeRect(PITCH.x0, PITCH.y0, PITCH.x1 - PITCH.x0, PITCH.y1 - PITCH.y0);
+  // Halfway line and centre circle.
+  ctx.beginPath();
+  ctx.moveTo(640, PITCH.y0);
+  ctx.lineTo(640, PITCH.y1);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(640, 381, 80, 0, Math.PI * 2);
+  ctx.stroke();
   ctx.fillStyle = '#ffffff';
-  ctx.beginPath(); ctx.arc(cx, cy, 4, 0, 6.2832); ctx.fill();
-  // Penalty boxes, goal boxes, penalty spots, corner arcs.
-  for (const side of [0, 1]) {
-    const gx = side === 0 ? x0 : x1;
-    const dir = side === 0 ? 1 : -1;
-    ctx.strokeRect(side === 0 ? x0 : x1 - 150, cy - 150, 150, 300);
-    ctx.strokeRect(side === 0 ? x0 : x1 - 62, cy - 92, 62, 184);
-    ctx.beginPath(); ctx.arc(gx + dir * 108, cy, 4, 0, 6.2832); ctx.fill();
-    const ccx = side === 0 ? x0 : x1;
-    for (const cornerY of [y0, y1]) {
-      ctx.beginPath();
-      ctx.arc(ccx, cornerY, 14, side === 0 ? (cornerY === y0 ? 0 : -Math.PI / 2) : (cornerY === y0 ? Math.PI / 2 : Math.PI), side === 0 ? (cornerY === y0 ? Math.PI / 2 : 0) : (cornerY === y0 ? Math.PI : Math.PI / 2));
-      ctx.stroke();
-    }
+  ctx.beginPath();
+  ctx.arc(640, 381, 4, 0, Math.PI * 2);
+  ctx.fill();
+  // Penalty boxes (150 deep, 300 tall) and goal boxes (60 deep, 180 tall).
+  ctx.strokeRect(PITCH.x0, 231, 150, 300);
+  ctx.strokeRect(PITCH.x1 - 150, 231, 150, 300);
+  ctx.strokeRect(PITCH.x0, 291, 60, 180);
+  ctx.strokeRect(PITCH.x1 - 60, 291, 60, 180);
+  // Penalty spots.
+  ctx.beginPath();
+  ctx.arc(170, 381, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(1110, 381, 4, 0, Math.PI * 2);
+  ctx.fill();
+  // Corner arcs.
+  for (const [cx, cy, a0] of [
+    [PITCH.x0, PITCH.y0, 0], [PITCH.x1, PITCH.y0, Math.PI / 2],
+    [PITCH.x1, PITCH.y1, Math.PI], [PITCH.x0, PITCH.y1, Math.PI * 1.5],
+  ]) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, 14, a0, a0 + Math.PI / 2);
+    ctx.stroke();
   }
 }
 
 function drawGoals(ctx) {
-  const { x0, y0, x1, y1 } = PITCH;
-  void y0; void y1;
+  // Nets: thin grids just outside each goal line, mouth 150 px tall.
   for (const side of [0, 1]) {
-    const nx0 = side === 0 ? x0 - GOAL.depth : x1;
-    const nx1 = side === 0 ? x0 : x1 + GOAL.depth;
-    ctx.fillStyle = 'rgba(255,255,255,0.10)';
-    ctx.fillRect(nx0, GOAL.top, nx1 - nx0, GOAL.bottom - GOAL.top);
+    const x0 = side === 0 ? PITCH.x0 - 14 : PITCH.x1;
     ctx.strokeStyle = 'rgba(255,255,255,0.55)';
     ctx.lineWidth = 1;
-    for (let gx = nx0; gx <= nx1; gx += 6) {
-      ctx.beginPath(); ctx.moveTo(gx, GOAL.top); ctx.lineTo(gx, GOAL.bottom); ctx.stroke();
-    }
-    for (let gy = GOAL.top; gy <= GOAL.bottom; gy += 10) {
-      ctx.beginPath(); ctx.moveTo(nx0, gy); ctx.lineTo(nx1, gy); ctx.stroke();
-    }
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(nx0, GOAL.top, nx1 - nx0, GOAL.bottom - GOAL.top);
-    // Posts.
-    ctx.fillStyle = '#ffd23f';
-    for (const py of [GOAL.top, GOAL.bottom]) {
-      ctx.beginPath(); ctx.arc(side === 0 ? x0 : x1, py, 5, 0, 6.2832); ctx.fill();
-    }
-  }
-}
-
-function drawScoreboard(ctx, m) {
-  ctx.fillStyle = BOARD;
-  ctx.fillRect(0, 0, W, 56);
-  ctx.fillStyle = '#e63946';
-  ctx.fillRect(0, 56, W, 3);
-  txt(ctx, 'GARUDA SENJA FC', 24, 18, '700 15px Arial, sans-serif', '#f8f9fa', 'left', 'rgba(0,0,0,0.6)', 3);
-  txt(ctx, 'SENJA CUP · FINAL', 24, 40, '700 12px Arial, sans-serif', GOLD, 'left', 'rgba(0,0,0,0.6)', 3);
-  txt(ctx, 'KOMODO BIRU FC', 1256, 18, '700 15px Arial, sans-serif', '#f8f9fa', 'right', 'rgba(0,0,0,0.6)', 3);
-  txt(ctx, m.phase === 'fulltime' ? 'FULL TIME' : 'WASD gerak · SPACE umpan · J tembak · SHIFT sprint · TAB ganti', 1256, 40, '700 12px Arial, sans-serif', '#c9d4e6', 'right', 'rgba(0,0,0,0.6)', 3);
-  // Centre: teams, score, clock.
-  txt(ctx, 'GRD', 500, 24, '800 26px Arial, sans-serif', '#f8f9fa');
-  ctx.fillStyle = '#e63946';
-  ctx.beginPath(); ctx.arc(548, 24, 13, 0, 6.2832); ctx.fill();
-  txt(ctx, 'G', 548, 25, '800 14px Arial, sans-serif', '#ffffff', 'center', 'rgba(0,0,0,0)', 0);
-  txt(ctx, 'KMD', 780, 24, '800 26px Arial, sans-serif', '#f8f9fa');
-  ctx.fillStyle = '#1e6fd9';
-  ctx.beginPath(); ctx.arc(732, 24, 13, 0, 6.2832); ctx.fill();
-  txt(ctx, 'K', 732, 25, '800 14px Arial, sans-serif', '#ffffff', 'center', 'rgba(0,0,0,0)', 0);
-  const score = `${m.score.sen} – ${m.score.bir}`;
-  txt(ctx, score, 640, 24, '800 30px Arial, sans-serif', GOLD);
-  const total = Math.max(0, Math.ceil(m.clockSec));
-  const mm = String(Math.floor(total / 60)).padStart(2, '0');
-  const ss = String(total % 60).padStart(2, '0');
-  txt(ctx, `${mm}:${ss}`, 640, 47, '700 15px Arial, sans-serif', '#f8f9fa');
-  // TIKI-TAKA chain, under the scoreboard: the move, made visible.
-  if (m.tiki >= 2 && m.phase === 'play') {
-    halo(ctx, 640, 76, 190, 24);
-    txt(ctx, `TIKI-TAKA x${m.tiki}`, 640, 76, '800 17px Arial, sans-serif', GOLD);
-  }
-  // Event pop-up (save, post, throw-in, goal kick).
-  if (m.eventTimer > 0 && m.lastEvent && m.phase === 'play') {
-    halo(ctx, 640, 108, 320, 26);
-    txt(ctx, m.lastEvent, 640, 108, '800 17px Arial, sans-serif', '#ffffff');
-  }
-}
-
-function drawPlayers(ctx, m, opts) {
-  const t = m.tick;
-  for (const p of m.players) {
-    const team = SQUADS[p.team];
-    let px = p.x;
-    let py = p.y;
-    // Winners celebrate at full time; everyone else stands on the pitch.
-    if (m.phase === 'fulltime') {
-      const senWon = m.score.sen > m.score.bir;
-      const won = (p.team === 0 && senWon) || (p.team === 1 && !senWon && m.score.bir > m.score.sen);
-      if (won) py -= Math.abs(Math.sin(t * 0.18 + p.idx * 1.3)) * 10;
-    }
-    const isGK = p.role === 'GK';
-    const color = isGK ? '#ffd23f' : team.color;
-    // Receiver glow: the pass target shines before the ball arrives.
-    if (m.ball.receiver === p.idx) {
-      ctx.strokeStyle = GOLD;
-      ctx.lineWidth = 3;
+    for (let y = GOAL.y0; y <= GOAL.y1; y += 12) {
       ctx.beginPath();
-      ctx.arc(px, py, 24 + Math.sin(t * 0.3) * 3, 0, 6.2832);
+      ctx.moveTo(x0, y);
+      ctx.lineTo(x0 + 14, y);
       ctx.stroke();
     }
-    // Controlled player: gold ring + direction tick.
-    if (p.idx === m.control && m.phase === 'play') {
-      ctx.strokeStyle = GOLD;
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(px, py, 22, 0, 6.2832); ctx.stroke();
-      ctx.fillStyle = GOLD;
+    for (let x = x0; x <= x0 + 14; x += 7) {
       ctx.beginPath();
-      ctx.moveTo(px, py - 30);
-      ctx.lineTo(px - 6, py - 40);
-      ctx.lineTo(px + 6, py - 40);
-      ctx.closePath(); ctx.fill();
+      ctx.moveTo(x, GOAL.y0);
+      ctx.lineTo(x, GOAL.y1);
+      ctx.stroke();
     }
+    // Posts: thick white uprights on the line.
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 5;
+    const lx = side === 0 ? PITCH.x0 : PITCH.x1;
+    ctx.beginPath();
+    ctx.moveTo(lx, GOAL.y0);
+    ctx.lineTo(lx, GOAL.y1);
+    ctx.stroke();
+  }
+}
+
+function drawPassArrow(ctx, m) {
+  if (!m.passArrow || m.passArrow.t <= 0) return;
+  const a = m.passArrow;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, a.t * 2);
+  ctx.strokeStyle = '#ffd23f';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([10, 8]);
+  ctx.beginPath();
+  ctx.moveTo(a.fx, a.fy);
+  ctx.lineTo(a.tx, a.ty);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const ang = Math.atan2(a.ty - a.fy, a.tx - a.fx);
+  ctx.fillStyle = '#ffd23f';
+  ctx.beginPath();
+  ctx.moveTo(a.tx, a.ty);
+  ctx.lineTo(a.tx - Math.cos(ang - 0.45) * 16, a.ty - Math.sin(ang - 0.45) * 16);
+  ctx.lineTo(a.tx - Math.cos(ang + 0.45) * 16, a.ty - Math.sin(ang + 0.45) * 16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawPlayers(ctx, m) {
+  for (const p of m.players) {
+    // Shadow.
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y + 11, 15, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Diving keeper: stretched ellipse plus motion streaks.
+    if (p.dive) {
+      ctx.fillStyle = '#ffd23f';
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, 22, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+      ctx.lineWidth = 2;
+      for (let k = 1; k <= 3; k++) {
+        ctx.beginPath();
+        ctx.moveTo(p.x - k * 14, p.y - 6 + k * 5);
+        ctx.lineTo(p.x - k * 14 - 16, p.y - 6 + k * 5);
+        ctx.stroke();
+      }
+      text(ctx, String(p.num), p.x, p.y, 'bold 13px sans-serif', '#10182a');
+      continue;
+    }
+    // Body.
+    const color = p.role === 'GK' ? '#ffd23f' : TEAMS[p.team].color;
     ctx.fillStyle = color;
-    ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(px, py, 16, 0, 6.2832); ctx.fill(); ctx.stroke();
+    ctx.stroke();
     // Facing tick.
     ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.moveTo(px + Math.cos(p.face) * 16, py + Math.sin(p.face) * 16);
-    ctx.lineTo(px + Math.cos(p.face) * 23, py + Math.sin(p.face) * 23);
+    ctx.moveTo(p.x + Math.cos(p.face) * 16, p.y + Math.sin(p.face) * 16);
+    ctx.lineTo(p.x + Math.cos(p.face) * 22, p.y + Math.sin(p.face) * 22);
     ctx.stroke();
-    txt(ctx, String(p.num), px, py + 1, '800 13px Arial, sans-serif', isGK ? '#1a1a1a' : '#ffffff', 'center', 'rgba(0,0,0,0)', 0);
-    // Tired marker.
-    if (p.tired && m.phase === 'play') {
-      txt(ctx, '!', px + 16, py - 16, '800 15px Arial, sans-serif', GOLD);
+    // Number.
+    text(ctx, String(p.num), p.x, p.y + 0.5, 'bold 13px sans-serif', p.role === 'GK' ? '#10182a' : '#ffffff');
+    // Controlled player: gold ring.
+    if (m.players[m.control] === p) {
+      ctx.strokeStyle = '#ffd23f';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 21, 0, Math.PI * 2);
+      ctx.stroke();
+      // Stamina bar under the controlled player.
+      const w = 44;
+      const frac = Math.max(0, p.stamina / 100);
+      ctx.fillStyle = 'rgba(8,12,24,0.8)';
+      ctx.fillRect(p.x - w / 2, p.y + 24, w, 6);
+      ctx.fillStyle = frac > 0.5 ? '#37d67a' : frac > 0.25 ? '#ffd23f' : '#e63946';
+      ctx.fillRect(p.x - w / 2, p.y + 24, w * frac, 6);
+      if (p.tired) text(ctx, '!', p.x, p.y - 28, 'bold 18px sans-serif', '#ffd23f');
     }
-    // Stamina bar under the controlled player.
-    if (p.idx === m.control && m.phase === 'play') {
-      const bw = 36;
-      const bx = px - bw / 2;
-      const by = py + 24;
-      ctx.fillStyle = 'rgba(0,0,0,0.65)';
-      ctx.fillRect(bx - 1, by - 1, bw + 2, 7);
-      ctx.fillStyle = p.stamina > 50 ? '#80ed99' : p.stamina > 22 ? '#ffd23f' : '#e63946';
-      ctx.fillRect(bx, by, bw * (p.stamina / 100), 5);
-      txt(ctx, 'STAMINA', px, by + 14, '700 8px Arial, sans-serif', '#f8f9fa', 'center', 'rgba(0,0,0,0.7)', 2);
-    }
-    // Power bar above the shooter while charging.
-    if (opts.charging != null && p.idx === m.control && m.phase === 'play') {
-      const pw = 46;
-      const px0 = px - pw / 2;
-      const py0 = py - 44;
-      ctx.fillStyle = 'rgba(0,0,0,0.7)';
-      ctx.fillRect(px0 - 1, py0 - 1, pw + 2, 9);
-      const grad = ctx.createLinearGradient(px0, 0, px0 + pw, 0);
-      grad.addColorStop(0, '#80ed99');
-      grad.addColorStop(0.55, '#ffd23f');
-      grad.addColorStop(1, '#e63946');
-      ctx.fillStyle = grad;
-      ctx.fillRect(px0, py0, pw * Math.min(1, opts.charging), 7);
-      txt(ctx, 'POWER', px, py0 - 8, '800 9px Arial, sans-serif', '#ffffff', 'center', 'rgba(0,0,0,0.8)', 2);
+    // Receiver glow: the pass target shines.
+    if (m.receiverGlow === p.idx) {
+      const pulse = 20 + Math.sin(m.tick * 0.3) * 3;
+      ctx.strokeStyle = 'rgba(255,210,63,0.9)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, pulse, 0, Math.PI * 2);
+      ctx.stroke();
     }
   }
-  // Pass arrow: from the ball to its receiver while the pass travels.
-  if (m.ball.receiver >= 0 && m.ball.owner < 0) {
-    const r = m.players[m.ball.receiver];
-    ctx.strokeStyle = 'rgba(255,210,63,0.85)';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([6, 6]);
-    ctx.beginPath();
-    ctx.moveTo(m.ball.x, m.ball.y);
-    ctx.lineTo(r.x, r.y);
-    ctx.stroke();
-    ctx.setLineDash([]);
+  // Power bar above the shooter while charging.
+  if (m.charging) {
+    const p = m.players[m.control];
+    if (p) {
+      const w = 56;
+      const frac = m.shotCharge;
+      ctx.fillStyle = 'rgba(8,12,24,0.85)';
+      ctx.fillRect(p.x - w / 2 - 1, p.y - 40, w + 2, 10);
+      ctx.fillStyle = frac > 0.66 ? '#e63946' : frac > 0.33 ? '#ffd23f' : '#37d67a';
+      ctx.fillRect(p.x - w / 2, p.y - 39, w * frac, 8);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(p.x - w / 2 - 1, p.y - 40, w + 2, 10);
+    }
   }
 }
 
 function drawBall(ctx, m) {
   const b = m.ball;
-  // Trail: the pass visibly travels.
+  // Trail: the pass travelling.
   for (let i = 0; i < b.trail.length; i++) {
-    const tp = b.trail[i];
-    const a = (i / b.trail.length) * 0.45;
-    ctx.fillStyle = `rgba(255,255,255,${a.toFixed(2)})`;
+    const t = b.trail[i];
+    ctx.fillStyle = `rgba(255,255,255,${0.45 * (1 - i / b.trail.length)})`;
     ctx.beginPath();
-    ctx.arc(tp.x, tp.y, 3 + i * 0.18, 0, 6.2832);
+    ctx.arc(t.x, t.y, 5, 0, Math.PI * 2);
     ctx.fill();
   }
-  // Shadow on the ground: the higher the ball, the smaller and farther it sits.
-  const shadowScale = Math.max(0.45, 1 - b.z * 0.004);
+  // Shadow on the ground: smaller and further as the ball rises.
+  const shR = Math.max(3, 8 - b.z * 0.05);
   ctx.fillStyle = 'rgba(0,0,0,0.35)';
   ctx.beginPath();
-  ctx.ellipse(b.x, b.y + 6, 9 * shadowScale, 3.5 * shadowScale, 0, 0, 6.2832);
+  ctx.ellipse(b.x + b.z * 0.25, b.y + 6 + b.z * 0.15, shR, shR * 0.45, 0, 0, Math.PI * 2);
   ctx.fill();
-  // The ball itself grows as it rises.
-  const r = 7 + b.z * 0.06;
-  const by = b.y - b.z * 0.45;
+  // The ball itself, lifted by its height.
+  const r = 7 + b.z * 0.03;
   ctx.fillStyle = '#ffffff';
-  ctx.strokeStyle = '#111111';
+  ctx.beginPath();
+  ctx.arc(b.x, b.y - b.z, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#10182a';
   ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(b.x, by, r, 0, 6.2832); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = '#111111';
-  ctx.beginPath(); ctx.arc(b.x - 1, by - 1, r * 0.32, 0, 6.2832); ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#10182a';
+  ctx.beginPath();
+  ctx.arc(b.x, b.y - b.z, 2.5, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 function drawConfetti(ctx, m) {
   for (const c of m.confetti) {
-    ctx.save();
-    ctx.translate(c.x, c.y);
-    ctx.rotate(c.rot);
     ctx.fillStyle = c.c;
-    ctx.fillRect(-3, -2, 6, 4);
-    ctx.restore();
+    ctx.fillRect(c.x - c.size / 2, c.y - c.size / 2, c.size, c.size * 0.6);
   }
 }
 
-function drawGoalBanner(ctx, m) {
-  ctx.fillStyle = 'rgba(6,10,24,0.72)';
-  ctx.fillRect(0, 300, W, 110);
-  txt(ctx, m.goalText, 640, 340, '800 46px Arial, sans-serif', GOLD, 'center', 'rgba(0,0,0,0.9)', 8);
-  txt(ctx, `Skor ${m.score.sen} – ${m.score.bir} · Kickoff ulang sebentar lagi…`, 640, 384, '700 17px Arial, sans-serif', '#f8f9fa');
+function drawScoreboard(ctx, m) {
+  ctx.fillStyle = '#10182a';
+  ctx.fillRect(0, 0, W, 56);
+  ctx.fillStyle = '#ffd23f';
+  ctx.fillRect(0, 54, W, 2);
+  text(ctx, 'GARUDA SENJA', 24, 26, 'bold 22px sans-serif', '#ffffff', 'left');
+  text(ctx, 'KOMODO BIRU', W - 24, 26, 'bold 22px sans-serif', '#ffffff', 'right');
+  text(ctx, `${m.score.sen} – ${m.score.bir}`, 640, 28, 'bold 30px sans-serif', '#ffd23f');
+  text(ctx, fmtClock(m.clockSec), 640, 49, 'bold 15px sans-serif', '#ffffff');
+  text(ctx, 'WASD gerak · Space umpan · J tembak · Shift sprint · Tab ganti', 24, 49, '11px sans-serif', 'rgba(255,255,255,0.75)', 'left');
+  if (m.tiki >= 2) {
+    text(ctx, `TIKI-TAKA x${m.tiki}`, W - 24, 49, 'bold 15px sans-serif', '#ffd23f', 'right');
+  }
+}
+
+function drawBanner(ctx, m) {
+  if (!m.goalBanner || m.goalBanner.t <= 0) return;
+  const alpha = Math.min(1, m.goalBanner.t);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  haloText(ctx, m.goalBanner.text, 640, 320, 'bold 46px sans-serif', '#ffd23f');
+  text(ctx, `Garuda Senja ${m.score.sen} – ${m.score.bir} Komodo Biru`, 640, 362, 'bold 20px sans-serif', '#ffffff');
+  ctx.restore();
 }
 
 function drawTitle(ctx, m) {
-  ctx.fillStyle = 'rgba(6,10,24,0.62)';
-  ctx.fillRect(0, 56, W, 664);
-  txt(ctx, 'DERBY SENJA', 640, 220, '800 64px Arial, sans-serif', GOLD, 'center', 'rgba(0,0,0,0.9)', 8);
-  txt(ctx, 'Garuda Senja vs Komodo Biru — 5-a-side', 640, 282, '700 22px Arial, sans-serif', '#f8f9fa');
-  txt(ctx, 'Senja Cup · Final 2 menit · Siapa yang angkat trofi?', 640, 316, '700 16px Arial, sans-serif', '#c9d4e6');
-  txt(ctx, '— CLICK / TEKAN TOMBOL UNTUK MULAI —', 640, 372, '800 18px Arial, sans-serif', GOLD);
-  txt(ctx, 'WASD / Panah gerak · SPACE umpan (tahan = lob) · J / ENTER / klik tembak (tahan = power)', 640, 428, '700 15px Arial, sans-serif', '#f8f9fa');
-  txt(ctx, 'SHIFT sprint (stamina) · TAB ganti pemain · X tekel · R ulang · H bantuan · M suara', 640, 456, '700 15px Arial, sans-serif', '#f8f9fa');
-}
-
-function drawHelp(ctx) {
-  ctx.fillStyle = 'rgba(6,10,24,0.82)';
-  ctx.beginPath();
-  ctx.roundRect(390, 180, 500, 300, 12);
-  ctx.fill();
-  txt(ctx, 'CARA MAIN', 640, 214, '800 24px Arial, sans-serif', GOLD);
+  ctx.fillStyle = 'rgba(8,12,24,0.82)';
+  ctx.fillRect(0, 0, W, H);
+  haloText(ctx, 'DERBY SENJA', 640, 180, 'bold 68px sans-serif', '#ffd23f');
+  text(ctx, 'Garuda Senja FC vs Komodo Biru FC — 5-a-side', 640, 238, '24px sans-serif', '#ffffff');
+  text(ctx, 'SENJA CUP — FINAL 2 MENIT', 640, 276, 'bold 18px sans-serif', '#ffd23f');
   const lines = [
     'WASD / Panah — gerak',
-    'SPACE — umpan (tahan = lob)',
-    'J / ENTER / klik — tembak (tahan = power)',
-    'SHIFT — sprint, menguras stamina',
-    'TAB — ganti pemain',
-    'X — tekel saat dekat pembawa bola',
-    'R — main lagi setelah full time',
+    'Space / X — umpan (tahan = lob)',
+    'J / Enter / klik — tembak (tahan = power)',
+    'Shift — sprint (stamina) · Tab — ganti pemain',
+    'R — main lagi · H — bantuan · M — suara',
   ];
-  lines.forEach((l, i) => txt(ctx, l, 640, 254 + i * 28, '700 15px Arial, sans-serif', '#f8f9fa'));
+  lines.forEach((line, i) => text(ctx, line, 640, 330 + i * 28, '16px sans-serif', '#ffffff'));
+  const blink = 0.55 + 0.45 * Math.sin(m.tick * 0.1);
+  ctx.save();
+  ctx.globalAlpha = blink;
+  text(ctx, '— CLICK / TEKAN TOMBOL UNTUK MULAI —', 640, 520, 'bold 20px sans-serif', '#ffd23f');
+  ctx.restore();
 }
 
 function drawFullTime(ctx, m) {
-  ctx.fillStyle = 'rgba(6,10,24,0.72)';
-  ctx.fillRect(0, 56, W, 664);
-  txt(ctx, 'FULL TIME', 640, 190, '800 64px Arial, sans-serif', GOLD, 'center', 'rgba(0,0,0,0.9)', 8);
-  const sen = m.score.sen;
-  const bir = m.score.bir;
-  const result = sen > bir ? 'GARUDA SENJA MENANG' : bir > sen ? 'KOMODO BIRU MENANG' : 'SERI';
-  txt(ctx, `${result}  ${sen} – ${bir}`, 640, 262, '800 30px Arial, sans-serif', '#f8f9fa');
-  txt(ctx, `Garuda Senja FC ${sen} – ${bir} Komodo Biru FC`, 640, 302, '700 18px Arial, sans-serif', GOLD);
-  const rows = [
-    ['Gol', `${sen} – ${bir}`],
-    ['Tembakan', String(m.stats.shots)],
-    ['Umpan sukses', String(m.stats.passes)],
-    ['TIKI-TAKA terbaik', `x${m.bestTiki}`],
-    ['Tekel bersih', String(m.stats.tackles)],
-    ['Penyelamatan kiper', String(m.stats.saves)],
-  ];
-  rows.forEach((r, i) => {
-    const y = 350 + i * 30;
-    txt(ctx, r[0], 560, y, '700 17px Arial, sans-serif', '#c9d4e6', 'right');
-    txt(ctx, r[1], 580, y, '800 17px Arial, sans-serif', '#f8f9fa', 'left');
-  });
-  txt(ctx, 'Tekan R untuk main lagi', 640, 560, '800 20px Arial, sans-serif', GOLD);
+  ctx.fillStyle = 'rgba(8,12,24,0.78)';
+  ctx.fillRect(340, 170, 600, 380);
+  ctx.strokeStyle = '#ffd23f';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(340, 170, 600, 380);
+  text(ctx, 'FULL TIME', 640, 226, 'bold 44px sans-serif', '#ffd23f');
+  let result;
+  if (m.score.sen > m.score.bir) result = `GARUDA SENJA MENANG ${m.score.sen}–${m.score.bir}`;
+  else if (m.score.bir > m.score.sen) result = `KOMODO BIRU MENANG ${m.score.bir}–${m.score.sen}`;
+  else result = `DRAW ${m.score.sen}–${m.score.bir}`;
+  text(ctx, result, 640, 284, 'bold 26px sans-serif', '#ffffff');
+  text(ctx, `Tembakan ${m.stats.shots} · Umpan ${m.stats.passes} · Tekel ${m.stats.tackles}`, 640, 336, '18px sans-serif', '#ffffff');
+  text(ctx, `Tiki-taka terbaik x${m.stats.tikiBest}`, 640, 368, '18px sans-serif', '#ffffff');
+  text(ctx, `Gol Garuda ${m.stats.goalsSen} · Gol Komodo ${m.stats.goalsBir}`, 640, 400, '18px sans-serif', '#ffffff');
+  text(ctx, 'Tekan R untuk main lagi', 640, 492, 'bold 18px sans-serif', '#ffd23f');
 }
 
-export function draw(ctx, m, opts = {}) {
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = '#0b1220';
-  ctx.fillRect(0, 0, W, H);
-  drawStands(ctx, m);
-  drawPitch(ctx);
-  drawGoals(ctx);
-  drawPlayers(ctx, m, opts);
-  drawBall(ctx, m);
-  drawConfetti(ctx, m);
-  if (m.phase === 'goal') drawGoalBanner(ctx, m);
-  if (m.phase === 'title') drawTitle(ctx, m);
-  if (opts.showHelp) drawHelp(ctx);
-  if (m.phase === 'fulltime') drawFullTime(ctx, m);
-  drawScoreboard(ctx, m);
+export function drawHelp(ctx) {
+  ctx.fillStyle = 'rgba(8,12,24,0.88)';
+  ctx.fillRect(390, 200, 500, 300);
+  ctx.strokeStyle = '#ffd23f';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(390, 200, 500, 300);
+  text(ctx, 'KONTROL', 640, 236, 'bold 24px sans-serif', '#ffd23f');
+  const lines = [
+    'WASD / Panah — gerak',
+    'Space / X — umpan (tahan = lob)',
+    'J / Enter / klik — tembak (tahan = power)',
+    'Shift — sprint, stamina terkuras',
+    'Tab — ganti pemain yang dikontrol',
+    'Shift dekat lawan — tekel',
+    'R — main lagi · M — suara · H — tutup',
+  ];
+  lines.forEach((line, i) => text(ctx, line, 640, 272 + i * 28, '16px sans-serif', '#ffffff'));
 }

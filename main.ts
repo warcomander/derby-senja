@@ -46,8 +46,8 @@ const caps: DossierCaps = {
 
 try {
   const dossier = buildDossier(out, caps);
-  if (dossier.length > 1572864) {
-    throw new Error(`dossier is ${dossier.length} bytes, over the 1572864 cap`);
+  if (dossier.length > DOSSIER_MAX_BYTES) {
+    throw new Error(`dossier is ${dossier.length} bytes, over the ${DOSSIER_MAX_BYTES} cap`);
   }
   writeFileSync(join(out, 'dossier.json'), dossier);
   console.log(`DERBY SENJA: staged game + screenshots, dossier ${dossier.length} bytes`);
