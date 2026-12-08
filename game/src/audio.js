@@ -1,100 +1,79 @@
-// DERBY SENJA — WebAudio synth (no files, no network).
-// Whistle, kick thump, pass tick, crowd swell, post clang: all synthesized.
-// Every call is guarded: no AudioContext, no sound, no crash. Noise comes
-// from a fixed-seed generator, never from an unseeded source.
+// Derby Senja v3 — WebAudio synth SFX only (no external files).
+// Every call is guarded: if AudioContext is unavailable (headless shots),
+// the call is a silent no-op and never blocks the game.
 
-export function createAudio() {
-  let ctx = null;
-  let muted = false;
-  let noiseBuf = null;
+export class Sfx {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+  }
 
-  function ac() {
-    if (ctx) return ctx;
+  ensure() {
+    if (this.ctx) return this.ctx;
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
-      ctx = new AC();
-      const len = ctx.sampleRate;
-      noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
-      const d = noiseBuf.getChannelData(0);
-      let a = 99;
+      this.ctx = new AC();
+    } catch (e) {
+      this.ctx = null;
+    }
+    return this.ctx;
+  }
+
+  tone(freq, dur, type, vol, slideTo) {
+    const ctx = this.ensure();
+    if (!ctx || this.muted) return;
+    try {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = type || 'sine';
+      o.frequency.setValueAtTime(freq, ctx.currentTime);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, ctx.currentTime + dur);
+      g.gain.setValueAtTime(vol || 0.12, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
+      o.connect(g).connect(ctx.destination);
+      o.start();
+      o.stop(ctx.currentTime + dur);
+    } catch (e) { /* never block the game on audio */ }
+  }
+
+  noise(dur, vol, lowpass) {
+    const ctx = this.ensure();
+    if (!ctx || this.muted) return;
+    try {
+      const len = Math.floor(ctx.sampleRate * dur);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      // Deterministic pseudo-noise (fixed-seed LCG) — no Math.random anywhere.
+      let s = 123456789;
       for (let i = 0; i < len; i++) {
-        a |= 0;
-        a = (a + 0x6d2b79f5) | 0;
-        let t = Math.imul(a ^ (a >>> 15), 1 | a);
-        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-        d[i] = (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
+        s = (Math.imul(s, 1103515245) + 12345) | 0;
+        data[i] = ((s >>> 8) / 8388608 - 1) * (1 - i / len);
       }
-      return ctx;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function tone(freq, dur, type, vol) {
-    const c = ac();
-    if (!c || muted) return;
-    try {
-      const osc = c.createOscillator();
-      const gain = c.createGain();
-      osc.type = type;
-      osc.frequency.value = freq;
-      gain.gain.value = 0;
-      gain.gain.linearRampToValueAtTime(vol, c.currentTime + 0.01);
-      gain.gain.linearRampToValueAtTime(0, c.currentTime + dur);
-      osc.connect(gain);
-      gain.connect(c.destination);
-      osc.start();
-      osc.stop(c.currentTime + dur + 0.05);
-    } catch (e) {
-      // Sound is garnish: never let it break the game.
-    }
-  }
-
-  function noise(dur, vol, filterFreq) {
-    const c = ac();
-    if (!c || muted || !noiseBuf) return;
-    try {
-      const src = c.createBufferSource();
-      src.buffer = noiseBuf;
-      src.loop = true;
-      const filter = c.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.value = filterFreq;
-      const gain = c.createGain();
-      gain.gain.value = 0;
-      gain.gain.linearRampToValueAtTime(vol, c.currentTime + 0.15);
-      gain.gain.linearRampToValueAtTime(0, c.currentTime + dur);
-      src.connect(filter);
-      filter.connect(gain);
-      gain.connect(c.destination);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const g = ctx.createGain();
+      g.gain.value = vol || 0.1;
+      let node = src;
+      if (lowpass) {
+        const f = ctx.createBiquadFilter();
+        f.type = 'lowpass'; f.frequency.value = lowpass;
+        src.connect(f); node = f;
+      }
+      node.connect(g).connect(ctx.destination);
       src.start();
-      src.stop(c.currentTime + dur + 0.05);
-    } catch (e) {
-      // Sound is garnish: never let it break the game.
-    }
+    } catch (e) { /* never block the game on audio */ }
   }
 
-  return {
-    setMuted(v) { muted = !!v; },
-    isMuted() { return muted; },
-    // Kickoff / full-time whistle: two-tone blast.
-    whistle() {
-      tone(2300, 0.35, 'square', 0.08);
-      tone(1750, 0.35, 'sine', 0.05);
-    },
-    // A kick: low thump.
-    thump() { tone(90, 0.12, 'sine', 0.22); },
-    // A pass: short tick.
-    tick() { tone(1200, 0.05, 'square', 0.06); },
-    // A goal: the crowd swells.
-    cheer() { noise(1.4, 0.16, 1200); },
-    // The woodwork: a metallic clang.
-    post() {
-      tone(320, 0.3, 'triangle', 0.12);
-      tone(210, 0.3, 'sine', 0.08);
-    },
-    // A clean tackle: a dull knock.
-    knock() { tone(160, 0.09, 'triangle', 0.12); },
-  };
+  thump() { this.tone(90, 0.12, 'sine', 0.22, 45); }
+  kick() { this.tone(160, 0.09, 'triangle', 0.16, 70); this.noise(0.06, 0.06, 900); }
+  whistle(long) {
+    this.tone(2350, long ? 0.7 : 0.28, 'square', 0.05);
+    if (long) setTimeout(() => this.tone(2350, 0.5, 'square', 0.05), 260);
+  }
+  cheer() {
+    this.noise(1.4, 0.16, 1400);
+    this.tone(523, 0.5, 'triangle', 0.06, 784);
+  }
+  click() { this.tone(660, 0.05, 'square', 0.05); }
 }

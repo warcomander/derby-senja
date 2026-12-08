@@ -1,238 +1,192 @@
-// Wintest for DERBY SENJA — headless autopilot over the pure logic.
-// No DOM, no browser: imports logic.js directly and drives it with the
-// canonical scripted match plus guard tests. Exit 1 unless all 25 win.
+// Derby Senja v3 — headless wintest over game/src/logic.js (pure, no DOM).
+// Usage: node tools-wintest.mjs
+// Exit 0 only when every check passes; prints "N passed, 0 failed".
+
+import { readFileSync } from 'node:fs';
 import {
   createMatch, step, passBall, shootBall, tryTackle, switchControl,
   isFullTime, scriptedPlayInputs, setupShotOnGoal, stateHash,
+  PITCH, TEAMS, MATCH_SECONDS, DT,
 } from './game/src/logic.js';
 
 let passed = 0, failed = 0;
-function check(name, ok, detail = '') {
-  if (ok) { passed++; console.log(`PASS ${name}`); }
-  else { failed++; console.log(`FAIL ${name} ${detail}`); }
+const failures = [];
+function check(name, ok) {
+  if (ok) { passed += 1; console.log('PASS ' + name); }
+  else { failed += 1; failures.push(name); console.log('FAIL ' + name); }
 }
-const DT = 1 / 60;
-const finite = (m) => m.players.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
-  && Number.isFinite(m.ball.x) && Number.isFinite(m.ball.y) && Number.isFinite(m.ball.z);
-
-// Run the scripted match to the end; returns the match.
-function runScripted(seed) {
-  const m = createMatch(seed);
-  for (const inp of scriptedPlayInputs()) step(m, inp, DT);
-  return m;
-}
-
-// 1-4) Scripted play ends at full time, on four seeds.
-for (const seed of [20261207, 7, 12345, 99]) {
-  const m = runScripted(seed);
-  check(`scripted play ends full time (seed ${seed})`, isFullTime(m) && m.clockSec === 0,
-    `phase=${m.phase} clock=${m.clockSec} score=${m.score.sen}-${m.score.bir}`);
+const cy = PITCH.y + PITCH.h / 2;
+function allFinite(st) {
+  for (const pl of st.players) {
+    if (!Number.isFinite(pl.x) || !Number.isFinite(pl.y) || !Number.isFinite(pl.stamina)) return false;
+  }
+  const b = st.ball;
+  return Number.isFinite(b.x) && Number.isFinite(b.y) && Number.isFinite(b.z) && Number.isFinite(b.vx) && Number.isFinite(b.vy);
 }
 
-// 5) No NaN anywhere in a full scripted match.
+// 1-4: kickoff state.
 {
-  const m = runScripted(20261207);
-  check('no NaN in scripted match', finite(m) && m.players.every((p) => Number.isFinite(p.stamina)));
+  const st = createMatch(1);
+  check('kickoff: 10 players, 5 per team', st.players.length === 10 && st.players.filter((p) => p.team === 0).length === 5);
+  check('kickoff: Bara #9 FW Garuda, Gatot #1 GK', st.players[4].name === 'Bara' && st.players[4].num === 9 && st.players[0].name === 'Gatot' && st.players[0].role === 'GK');
+  check('kickoff: ball owned by Garuda', st.ball.owner && st.ball.owner.team === 0);
+  check('kickoff: clock 120, score 0-0, phase play', st.clock === 120 && st.score[0] === 0 && st.score[1] === 0 && st.phase === 'play');
 }
 
-// 6-9) Passing: owner changes, stats count, tiki-taka chains.
+// 5-6: determinism.
 {
-  const m = createMatch(20261207);
-  step(m, { start: true }, DT);
-  for (let i = 0; i < 30; i++) step(m, { right: true }, DT);
-  step(m, { pass: true }, DT);
-  for (let i = 0; i < 120; i++) step(m, {}, DT);
-  check('pass changes owner to a teammate', m.ball.owner >= 0 && m.players[m.ball.owner].team === 0 && m.ball.owner !== 4,
-    `owner=${m.ball.owner}`);
-  check('completed pass counts in stats', m.stats.passes === 1, `passes=${m.stats.passes}`);
-  check('first completed pass starts tiki-taka', m.tiki === 1, `tiki=${m.tiki}`);
-  step(m, { pass: true }, DT);
-  for (let i = 0; i < 120; i++) step(m, {}, DT);
-  check('second completed pass chains tiki-taka', m.stats.passes >= 2 && m.tiki >= 2,
-    `passes=${m.stats.passes} tiki=${m.tiki}`);
-}
-
-// 10-11) A clean shot from the test setup scores, and counts.
-{
-  const m = createMatch(20261207);
-  const target = setupShotOnGoal(m);
-  const ok = shootBall(m, target.tx, target.ty, 1);
-  for (let i = 0; i < 120 && m.phase !== 'goal'; i++) step(m, {}, DT);
-  check('shot from setupShotOnGoal scores', ok && m.phase === 'goal' && m.score.sen === 1,
-    `phase=${m.phase} score=${m.score.sen}-${m.score.bir}`);
-  check('shot counts in stats', m.stats.shots === 1, `shots=${m.stats.shots}`);
-}
-
-// 12-13) Stamina: sprint drains it, walking restores it.
-{
-  const m = createMatch(20261207);
-  step(m, { start: true }, DT);
-  const before = m.players[4].stamina;
-  for (let i = 0; i < 120; i++) step(m, { right: true, sprint: true }, DT);
-  const drained = m.players[4].stamina;
-  check('stamina drains when sprinting', drained < before - 10, `before=${before} after=${drained}`);
-  for (let i = 0; i < 240; i++) step(m, { right: true }, DT);
-  check('stamina recovers when walking', m.players[4].stamina > drained + 10,
-    `drained=${drained} recovered=${m.players[4].stamina}`);
-}
-
-// 14) An exhausted player is slow: 60% speed until stamina recovers.
-{
-  const m = createMatch(20261207);
-  step(m, { start: true }, DT);
-  const p = m.players[4];
-  p.stamina = 0;
-  p.tired = true;
-  const x0 = p.x;
-  for (let i = 0; i < 30; i++) step(m, { right: true, sprint: true }, DT);
-  const tiredRun = p.x - x0;
-  const m2 = createMatch(20261207);
-  step(m2, { start: true }, DT);
-  const q = m2.players[4];
-  const y0 = q.x;
-  for (let i = 0; i < 30; i++) step(m2, { right: true, sprint: true }, DT);
-  const freshRun = q.x - y0;
-  check('tired player runs slower', tiredRun < freshRun * 0.7,
-    `tired=${tiredRun.toFixed(1)} fresh=${freshRun.toFixed(1)}`);
-}
-
-// 15) After a goal, the conceding team kicks off again.
-{
-  const m = createMatch(20261207);
-  const target = setupShotOnGoal(m);
-  shootBall(m, target.tx, target.ty, 1);
-  for (let i = 0; i < 120 && m.phase !== 'goal'; i++) step(m, {}, DT);
-  for (let i = 0; i < 150; i++) step(m, {}, DT);
-  check('goal restarts with the conceding team holding the ball',
-    m.phase === 'play' && m.ball.owner >= 0 && m.players[m.ball.owner].team === 1,
-    `phase=${m.phase} owner=${m.ball.owner}`);
-}
-
-// 16) Ball out the side: throw-in, back in play.
-{
-  const m = createMatch(20261207);
-  step(m, { start: true }, DT);
-  m.ball.owner = -1;
-  m.players[4].hasBall = false;
-  m.ball.x = 640;
-  m.ball.y = 100;
-  m.ball.vx = 0;
-  m.ball.vy = -400;
-  m.ball.lastTouch = 0;
-  for (let i = 0; i < 60 && m.ball.owner < 0; i++) step(m, {}, DT);
-  check('ball out the side becomes a throw-in', m.ball.owner >= 0 && m.players[m.ball.owner].team === 1,
-    `owner=${m.ball.owner} y=${m.ball.y.toFixed(1)}`);
-}
-
-// 17) Ball out behind the goal (outside the mouth): goal kick or corner.
-{
-  const m = createMatch(20261207);
-  step(m, { start: true }, DT);
-  m.ball.owner = -1;
-  m.players[4].hasBall = false;
-  m.ball.x = 1190;
-  m.ball.y = 200;
-  m.ball.vx = 400;
-  m.ball.vy = 0;
-  m.ball.lastTouch = 0;
-  for (let i = 0; i < 60 && m.ball.owner < 0; i++) step(m, {}, DT);
-  check('ball out behind the goal restarts play', m.ball.owner >= 0,
-    `owner=${m.ball.owner} x=${m.ball.x.toFixed(1)}`);
-}
-
-// 18-19) Determinism: same seed + inputs = same hash; new seed differs.
-{
-  const inputs = scriptedPlayInputs().slice(0, 1800);
   const run = (seed) => {
-    const m = createMatch(seed);
-    for (const inp of inputs) step(m, inp, DT);
-    return stateHash(m);
+    const st = createMatch(seed);
+    for (let i = 0; i < 600; i++) step(st, scriptedPlayInputs(st), DT);
+    return stateHash(st);
   };
-  const h1 = run(20261207);
-  const h2 = run(20261207);
-  check('same seed + inputs give the same stateHash', h1 === h2, `${h1} vs ${h2}`);
-  const h3 = run(777);
-  check('a different seed plays a different match', h3 !== h1, `${h3} vs ${h1}`);
+  check('determinism: same seed + same inputs => same hash', run(42) === run(42));
+  check('determinism: different seed => different hash', run(42) !== run(43));
+  check('determinism: hash stable on repeat read', (() => { const st = createMatch(9); step(st, {}, DT); return stateHash(st) === stateHash(st); })());
 }
 
-// 20) A tackle can win the ball (tried across seeds; at least one must land).
+// 7-10: full scripted match.
 {
-  let won = false;
-  for (let seed = 1; seed <= 20 && !won; seed++) {
-    const m = createMatch(seed);
-    step(m, { start: true }, DT);
-    // Komodo carrier, Garuda defender right on top of him.
-    const carrier = m.players[9];
-    m.ball.owner = 9;
-    carrier.hasBall = true;
-    m.players[4].hasBall = false;
-    carrier.x = 700;
-    carrier.y = 381;
-    const def = m.players[3];
-    def.x = 718;
-    def.y = 381;
-    m.control = 3;
-    won = tryTackle(m);
+  const st = createMatch(20261207);
+  let steps = 0;
+  while (!isFullTime(st) && steps < 20000) { step(st, scriptedPlayInputs(st), DT); steps += 1; }
+  check('scripted match reaches full time', isFullTime(st));
+  check('scripted match: no NaN anywhere', allFinite(st));
+  check('scripted match: clock 0 at full time', st.clock === 0);
+  check('scripted match: total goals sane (<40)', st.score[0] + st.score[1] < 40);
+  check('scripted match: players stay in extended bounds', st.players.every((p) => p.x > PITCH.x - 60 && p.x < PITCH.x + PITCH.w + 60 && p.y > PITCH.y - 60 && p.y < PITCH.y + PITCH.h + 60));
+  check('scripted match: ball stays in extended bounds', st.ball.x > -80 && st.ball.x < 1360 && st.ball.y > 40 && st.ball.y < 720);
+}
+
+// 11-13: pass / shoot / tackle units.
+{
+  const st = createMatch(5);
+  const bara = st.players[4];
+  const passesBefore = st.stats.passes[0];
+  check('pass: passBall succeeds with a target', passBall(st, bara, false) === true);
+  check('pass: passes stat +1 and ball is free', st.stats.passes[0] === passesBefore + 1 && st.ball.owner === null);
+  // Reception: put a teammate on the ball and step once.
+  const kirana = st.players[2];
+  st.ball.x = kirana.x; st.ball.y = kirana.y; st.ball.vx = 0; st.ball.vy = 0;
+  const tikiBefore = st.stats.tikiNow[0];
+  step(st, {}, DT);
+  check('pass: reception gives ball to teammate + tiki-taka +1', st.ball.owner && st.ball.owner.team === 0 && st.stats.tikiNow[0] === tikiBefore + 1);
+}
+{
+  const st = createMatch(6);
+  const bara = st.players[4];
+  const shotsBefore = st.stats.shots[0];
+  shootBall(st, bara, 0.8);
+  check('shoot: shots stat +1, ball free and fast', st.stats.shots[0] === shotsBefore + 1 && st.ball.owner === null && Math.abs(st.ball.vx) > 500);
+  check('shoot: keeper dives on a shot', st.players[5].diving > 0);
+}
+{
+  let ok = 0, bad = 0;
+  for (let s = 0; s < 40; s++) {
+    const st = createMatch(100 + s);
+    const owner = st.players[4]; // Bara owns the kickoff ball
+    const foe = st.players[9]; // Bima
+    foe.x = owner.x + 20; foe.y = owner.y;
+    if (tryTackle(st, foe)) ok += 1; else bad += 1;
   }
-  check('a tackle can win the ball', won);
+  check('tackle: succeeds sometimes and fails sometimes (seeded)', ok >= 5 && bad >= 5);
 }
 
-// 21) The keeper dives at an incoming shot.
+// 14-15: stamina drain + recover.
 {
-  const m = createMatch(20261207);
-  const target = setupShotOnGoal(m);
-  const gkY0 = m.players[5].y;
-  shootBall(m, target.tx, target.ty, 1);
-  let dived = false;
-  for (let i = 0; i < 30; i++) {
-    step(m, {}, DT);
-    if (m.players[5].dive || Math.abs(m.players[5].y - gkY0) > 4) { dived = true; break; }
+  const st = createMatch(7);
+  const ctrl = st.players[st.controlled];
+  for (let i = 0; i < 120; i++) step(st, { right: true, sprint: true }, DT);
+  const drained = ctrl.stamina;
+  for (let i = 0; i < 300; i++) step(st, {}, DT);
+  check('stamina: sprint drains stamina', drained < 100);
+  check('stamina: idle recovers stamina', ctrl.stamina > drained);
+}
+
+// 16-18: goal + kickoff, throw-in, corner/goal-kick.
+{
+  const st = createMatch(8);
+  const bara = st.players[4];
+  bara.x = PITCH.x + PITCH.w - 240; bara.y = cy;
+  st.ball.owner = { team: 0, idx: 4 };
+  st.ball.x = bara.x + 14; st.ball.y = bara.y;
+  const gk = st.players[5];
+  gk.y = PITCH.y + 20; gk.diving = 0; // keeper out of the way
+  shootBall(st, bara, 1, cy);
+  let scored = false;
+  for (let i = 0; i < 300 && !scored; i++) { step(st, {}, DT); if (st.score[0] === 1) scored = true; }
+  check('goal: on-target shot scores', scored && st.score[0] === 1);
+  // Check ownership the moment play resumes from kickoff (the new carrier
+  // passes/shoots within a second, so a later read is timing-sensitive).
+  let resumed = false;
+  for (let i = 0; i < 200 && !resumed; i++) { step(st, {}, DT); if (st.phase === 'play') resumed = true; }
+  check('goal: kickoff resumes with conceding team on the ball', resumed && st.ball.owner && st.ball.owner.team === 1);
+}
+{
+  const st = createMatch(9);
+  st.ball.owner = null;
+  st.ball.x = PITCH.x - 20; st.ball.y = cy + 120; st.ball.vx = 0; st.ball.vy = 0; st.ball.z = 0;
+  st.ball.lastTouch = { team: 0, idx: 4 };
+  step(st, {}, DT);
+  check('throw-in: side exit restarts play', st.phase === 'restart');
+  // Check ownership the moment play resumes (the new carrier shoots at once).
+  let resumed = false;
+  for (let i = 0; i < 40 && !resumed; i++) { step(st, {}, DT); if (st.phase === 'play') resumed = true; }
+  check('throw-in: ball to the team that did not touch it last', resumed && st.ball.owner && st.ball.owner.team === 1);
+}
+{
+  const st = createMatch(10);
+  st.ball.owner = null;
+  st.ball.x = PITCH.x + PITCH.w + 20; st.ball.y = cy + 150; st.ball.vx = 0; st.ball.vy = 0; st.ball.z = 0;
+  st.ball.lastTouch = { team: 0, idx: 4 };
+  step(st, {}, DT);
+  check('corner/goal-kick: behind-line exit restarts play', st.phase === 'restart');
+  for (let i = 0; i < 40; i++) step(st, {}, DT);
+  check('corner/goal-kick: goal kick to the defending team', st.phase === 'play' && st.ball.owner && st.ball.owner.team === 1);
+}
+
+// 19-20: switch control + full time.
+{
+  const st = createMatch(11);
+  const before = st.controlled;
+  switchControl(st);
+  check('switchControl: controlled player changes', st.controlled !== before);
+  const st2 = createMatch(12);
+  let n = 0;
+  while (!isFullTime(st2) && n < 20000) { step(st2, scriptedPlayInputs(st2), DT); n += 1; }
+  check('full time: isFullTime true after the clock runs out', isFullTime(st2) && st2.phase === 'fulltime');
+}
+
+// 21-24: shot presets.
+{
+  const s1 = setupShotOnGoal(createMatch(1), 1);
+  check('shot 1: 1-0, clock 01:12, goal banner', s1.score[0] === 1 && s1.clock === 72 && !!s1.goalBanner);
+  const s2 = setupShotOnGoal(createMatch(1), 2);
+  check('shot 2: 0-0, tiki-taka x3, pass trail', s2.score[0] === 0 && s2.stats.tikiNow[0] === 3 && s2.fx.passTrail.length >= 3);
+  const s3 = setupShotOnGoal(createMatch(1), 3);
+  check('shot 3: full power, keeper diving, speed lines', s3.fx.shotPower === 1 && s3.players[5].diving > 0 && s3.fx.speedLines > 0);
+  const s4 = setupShotOnGoal(createMatch(1), 4);
+  check('shot 4: 2-1 full time', s4.score[0] === 2 && s4.score[1] === 1 && s4.phase === 'fulltime');
+}
+
+// 25: pass with no target fails cleanly.
+{
+  const st = createMatch(13);
+  const bara = st.players[4];
+  for (const pl of st.players) {
+    if (pl.team === 0 && pl !== bara) { pl.x = PITCH.x + 30; pl.y = PITCH.y + 30; }
   }
-  check('keeper dives at an incoming shot', dived, `gkY=${m.players[5].y.toFixed(1)} dive=${!!m.players[5].dive}`);
+  bara.x = PITCH.x + PITCH.w - 30; bara.y = PITCH.y + PITCH.h - 30;
+  st.ball.owner = { team: 0, idx: 4 };
+  check('pass: no target in range => false, ball kept', passBall(st, bara, false) === false && st.ball.owner !== null);
 }
 
-// 22) Full time arrives exactly when the clock hits zero.
+// 26: no unseeded randomness / wall clock / eval in the simulation path.
 {
-  const m = createMatch(20261207);
-  step(m, { start: true }, DT);
-  m.clockSec = 0.5;
-  for (let i = 0; i < 60 && m.phase !== 'fulltime'; i++) step(m, {}, DT);
-  check('full time at clock 0', m.phase === 'fulltime' && m.clockSec === 0, `phase=${m.phase}`);
+  const src = readFileSync(new URL('./game/src/logic.js', import.meta.url), 'utf8');
+  const stripped = src.replace(/\/\/.*$/gm, '');
+  check('purity: logic.js has no Math.random / Date.now / eval', !/Math\.random|Date\.now|eval\s*\(/.test(stripped));
 }
 
-// 23) Post-open fix: S moves the player DOWN (shoot moved to J).
-// Measure the velocity right away: a pressing defender can body the
-// carrier later, but the input itself must point down.
-{
-  const m = createMatch(20261207);
-  step(m, { start: true }, DT);
-  const y0 = m.players[4].y;
-  for (let i = 0; i < 5; i++) step(m, { down: true }, DT);
-  const vyDown = m.players[4].vy;
-  for (let i = 0; i < 25; i++) step(m, { down: true }, DT);
-  check('S moves the player down', vyDown > 50 && m.players[4].y > y0 + 10,
-    `vy=${vyDown.toFixed(1)} y0=${y0.toFixed(1)} y=${m.players[4].y.toFixed(1)}`);
-}
-
-// 24) Tab switches control to another Garuda outfield player.
-{
-  const m = createMatch(20261207);
-  step(m, { start: true }, DT);
-  const before = m.control;
-  switchControl(m);
-  check('switchControl changes the controlled player', m.control !== before && m.control >= 1 && m.control <= 4,
-    `before=${before} after=${m.control}`);
-}
-
-// 25) A lob pass actually rises. Read the height a few frames in: the
-// receiver is close at kickoff and traps it quickly, which zeroes z.
-{
-  const m = createMatch(20261207);
-  step(m, { start: true }, DT);
-  passBall(m, true);
-  for (let i = 0; i < 3; i++) step(m, {}, DT);
-  check('lob pass lifts the ball', m.ball.z > 0, `z=${m.ball.z}`);
-}
-
-console.log(`WINTEST: ${passed} passed, ${failed} failed`);
-if (failed) process.exit(1);
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+if (failed > 0) { console.log('failures: ' + failures.join(', ')); process.exit(1); }

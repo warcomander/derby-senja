@@ -1,18 +1,13 @@
-// A tiny static server for game/ (Node 22+, standard library only), so the
-// entry can be played locally without a build step: `node serve.ts` serves
-// game/ on http://localhost:8080. It sends the MIME types a browser game
-// needs, refuses any path outside game/, and otherwise does nothing clever:
-// this is a development convenience, not a web server for the internet.
-import { createReadStream, statSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { extname, join, normalize, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// Derby Senja v3 — tiny static server for game/ (127.0.0.1 only).
+// Usage: node serve.ts [port]   (default 8080)
+// Open http://127.0.0.1:8080/ in desktop Chrome to play.
 
-const root = resolve(fileURLToPath(new URL('./game', import.meta.url)));
-const args = process.argv.slice(2);
-const portIndex = args.indexOf('--port');
-const requested = portIndex === -1 ? 8080 : Number(args[portIndex + 1]);
-const port = Number.isInteger(requested) && requested > 0 && requested < 65536 ? requested : 8080;
+import { createServer } from 'node:http';
+import { readFileSync, existsSync } from 'node:fs';
+import { join, extname } from 'node:path';
+
+const port = Number(process.argv[2] || 8080);
+const root = new URL('./game/', import.meta.url).pathname;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -22,40 +17,19 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
+  '.wav': 'audio/wav',
 };
 
-createServer((request, response) => {
-  const url = new URL(request.url ?? '/', 'http://localhost');
-  let pathname;
-  try {
-    pathname = decodeURIComponent(url.pathname);
-  } catch {
-    response.writeHead(400).end('bad request');
+createServer((req, res) => {
+  const path = decodeURIComponent((req.url || '/').split('?')[0]);
+  const file = join(root, path === '/' ? 'index.html' : path);
+  if (!file.startsWith(root) || !existsSync(file)) {
+    res.writeHead(404, { 'content-type': 'text/plain' });
+    res.end('not found');
     return;
   }
-  if (pathname.endsWith('/')) pathname += 'index.html';
-  const file = resolve(join(root, normalize(pathname)));
-  if (file !== root && !file.startsWith(root + sep)) {
-    response.writeHead(403).end('forbidden');
-    return;
-  }
-  let stat;
-  try {
-    stat = statSync(file);
-  } catch {
-    response.writeHead(404).end('not found');
-    return;
-  }
-  if (!stat.isFile()) {
-    response.writeHead(404).end('not found');
-    return;
-  }
-  response.writeHead(200, {
-    'content-type': MIME[extname(file)] ?? 'application/octet-stream',
-    'content-length': stat.size,
-  });
-  createReadStream(file).pipe(response);
+  res.writeHead(200, { 'content-type': MIME[extname(file)] || 'application/octet-stream' });
+  res.end(readFileSync(file));
 }).listen(port, '127.0.0.1', () => {
-  console.log(`serving game/ on http://127.0.0.1:${port}`);
+  console.log('Derby Senja v3 at http://127.0.0.1:' + port + '/');
 });
